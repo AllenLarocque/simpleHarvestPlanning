@@ -90,3 +90,18 @@ test_that("an inventory without a required column stops, naming it", {
                             list(standInventory = data.table::copy(inv)[, leadingSpecies := NULL])),
                "standInventory is missing column.*leadingSpecies")
 })
+
+test_that("an empty standInventory (columns present, zero rows) harvests nothing that year", {
+  L <- toyLandscape()
+  inv <- inventoryFromCohorts(L, 2020)[, nMax := NULL][0]
+  for (hz in c(TRUE, FALSE)) {
+    sim <- runInventory(list(useStandInventory = TRUE, hanzlik = hz),
+                        list(standInventory = inv), harvestTarget = list("1" = 1))
+    expect_identical(nrow(sim$harvestSummary), 0L, info = hz)
+    expect_identical(sum(terra::values(sim$rstCurrentHarvest), na.rm = TRUE), 0, info = hz)
+  }
+  ## a non-empty inventory for another year still stops
+  inv2 <- inventoryFromCohorts(L, 2019)[, nMax := NULL]
+  expect_error(runInventory(list(useStandInventory = TRUE), list(standInventory = inv2)),
+               "year.*2019.*2020")
+})

@@ -147,21 +147,25 @@ Where layers overlap, no harvest wins, then the longest rotation. Pixels in no c
 With `useHarvestConstraints = TRUE`, the constraints come instead from `harvestConstraints`, a
 list of `zones` (a `SpatRaster` with one named layer per zone, 1 inside and `NA` outside) and
 `rules` (a `data.table` with one row per rule: `ruleID`, `zoneLayer`, `type`, `minAge`,
-`maxShare`, `belowAge`, ...). Supply `harvestConstraints` or `spatialConstraints`, not both.
-`rotationLayersFromConstraints()` turns them into one `spatialConstraints` layer per zone, whose
-rotation is the longest of its rules' rotations:
+`maxShare`, `belowAge`, `rotationAge`, ...). Supply `harvestConstraints` or
+`spatialConstraints`, not both. `constraintsToPlanningInputs()` turns them into one
+`spatialConstraints` layer per zone, whose rotation is the longest of its rules' rotations, and
+a per-pixel minimum harvest age:
 
-| Rule `type` | Rotation in the zone |
+| Rule `type` | Effect in the zone |
 |---|---|
-| `noHarvest` | None: no harvest (wins over the zone's other rules) |
-| `minAge` | `minAge` |
-| `maxShareBelowAge` | `belowAge / maxShare` |
+| `noHarvest` | No harvest (wins over the zone's other rules) |
+| `rotation` | Rotation `rotationAge` |
+| `maxShareBelowAge` | Rotation `belowAge / maxShare` |
+| `minAge` | No rotation; a pixel younger than `minAge` is not harvested |
 
 The rest works as for `spatialConstraints`. A zone's rotation replaces the default rotation
 there, even if it is shorter (as with `spatialConstraints`). Without `hanzlik = TRUE` rotations
-are not used, so only `noHarvest` rules have an effect. `minAge` sets the zone's rotation, not a
-per-pixel minimum cutting age; that is `minAgesToHarvest`, everywhere. `minAge` and `belowAge`
-must be positive and finite, and `maxShare` in (0, 1].
+are not used, so only `noHarvest` and `minAge` rules have an effect. `minAge` is a per-pixel
+floor: a pixel is eligible only if its stand age is at least `minAgesToHarvest` and at least the
+largest `minAge` of the `minAge` zones covering it, with or without Hanzlik; it does not change
+the rotation or the Hanzlik target. `minAge`, `belowAge` and `rotationAge` must be positive and
+finite, and `maxShare` in (0, 1].
 
 A rule of any other type stops the run, naming its type and `ruleID`; with
 `skipUnsupportedConstraints = TRUE` it is ignored with a warning.
@@ -173,6 +177,7 @@ and its species is that of the largest cohort. With `useStandInventory = TRUE` t
 `standInventory` instead: one row per forested pixel, with `pixelIndex`, `standID`, `year`, `age`
 and `leadingSpecies` (other columns are allowed). Its `year` must be the current simulation year,
 so a module must update it every year. Pixels with an `NA` age, or absent from it, are not cut.
+An inventory with no rows (the columns present) cuts nothing that year.
 `cohortData` is still used for the Hanzlik target and for the cohorts that are cut, so
 `leadingSpecies` must use the same species codes.
 
