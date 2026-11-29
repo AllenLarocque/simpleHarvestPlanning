@@ -79,3 +79,14 @@ test_that("pixels with NA age are never harvested", {
   ref <- runInventory(list(hanzlik = FALSE), harvestTarget = list("1" = 1))
   expect_true(any(ref$harvestSummary$pixelIndex %in% 1:4))
 })
+
+test_that("an inventory without a required column stops, naming it", {
+  L <- toyLandscape()
+  inv <- inventoryFromCohorts(L, 2020)[, nMax := NULL]
+  expect_error(runInventory(list(useStandInventory = TRUE),
+                            list(standInventory = data.table::copy(inv)[, year := NULL])),
+               "standInventory is missing column.*year")
+  expect_error(runInventory(list(useStandInventory = TRUE),
+                            list(standInventory = data.table::copy(inv)[, leadingSpecies := NULL])),
+               "standInventory is missing column.*leadingSpecies")
+})

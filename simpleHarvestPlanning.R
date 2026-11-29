@@ -250,6 +250,10 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
       if (isTRUE(P(sim)$useStandInventory)) {
         if (is.null(sim$standInventory))
           stop("useStandInventory is TRUE but standInventory is not supplied")
+        invMissing <- setdiff(c("pixelIndex", "standID", "year", "age", "leadingSpecies"),
+                              names(sim$standInventory))
+        if (length(invMissing))
+          stop("standInventory is missing column(s): ", paste(invMissing, collapse = ", "))
         invYear <- unique(sim$standInventory$year)
         if (length(invYear) != 1L || is.na(invYear) || invYear != time(sim))
           stop("standInventory is for year ", paste(invYear, collapse = ", "),

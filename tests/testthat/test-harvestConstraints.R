@@ -141,3 +141,68 @@ test_that("useHarvestConstraints needs harvestConstraints, and not spatialConstr
                               list(useHarvestConstraints = TRUE)),
                "supply one of them")
 })
+
+test_that("rule values out of range stop, naming the rule and column", {
+  L <- toyLandscape()
+  hc <- threeZones(L$rasterToMatch)
+  withValue <- function(id, col, val) {
+    bad <- hc
+    bad$rules <- data.table::copy(hc$rules)
+    bad$rules[ruleID == id, (col) := val]
+    bad
+  }
+  expect_error(rotationLayersFromConstraints(withValue("c1", "maxShare", 0), L$rasterToMatch),
+               "c1.*maxShare")
+  expect_error(rotationLayersFromConstraints(withValue("c1", "maxShare", -0.5), L$rasterToMatch),
+               "c1.*maxShare")
+  expect_error(rotationLayersFromConstraints(withValue("c1", "maxShare", 1.5), L$rasterToMatch),
+               "c1.*maxShare")
+  expect_error(rotationLayersFromConstraints(withValue("c1", "belowAge", 0), L$rasterToMatch),
+               "c1.*belowAge")
+  expect_error(rotationLayersFromConstraints(withValue("b1", "minAge", 0), L$rasterToMatch),
+               "b1.*minAge")
+  expect_error(rotationLayersFromConstraints(withValue("b1", "minAge", Inf), L$rasterToMatch),
+               "b1.*minAge")
+  ## maxShare = 1 is allowed
+  expect_s4_class(rotationLayersFromConstraints(withValue("c1", "maxShare", 1), L$rasterToMatch),
+                  "SpatRaster")
+})
+
+test_that("factor type, zoneLayer and ruleID columns are read by their labels", {
+  L <- toyLandscape()
+  hc <- threeZones(L$rasterToMatch)
+  hcF <- hc
+  hcF$rules <- data.table::copy(hc$rules)
+  for (col in c("type", "zoneLayer", "ruleID"))
+    data.table::set(hcF$rules, j = col, value = factor(hcF$rules[[col]]))
+  layers <- rotationLayersFromConstraints(hcF, L$rasterToMatch)
+  expect_identical(names(layers), c("A", "B", "C"))
+  rot <- terra::values(timberSupply::rotationAgeMap(layers, L$rasterToMatch, 100))[, 1]
+  expect_identical(rot, expectedRotation)
+  ## the caller's table is not modified
+  expect_true(is.factor(hcF$rules$type))
+})
+
+test_that("duplicate zone layer names stop", {
+  L <- toyLandscape()
+  hc <- threeZones(L$rasterToMatch)
+  names(hc$zones) <- c("A", "B", "B")
+  expect_error(rotationLayersFromConstraints(hc, L$rasterToMatch), "duplicate.*B")
+})
+
+test_that("skipUnsupportedConstraints = TRUE in a run: warning, the other rules still apply", {
+  L <- toyLandscape()
+  hc <- constraintsFixture(L$rasterToMatch)
+  hc$zones <- c(hc$zones, setNames(zoneLayer(L$rasterToMatch, 9:16), "seral"))
+  hc$rules <- rbind(hc$rules, ruleRow("s1", "seral", "earlySeralWithin"))
+  expect_error(runConstraints(list(harvestConstraints = hc), list(useHarvestConstraints = TRUE)),
+               "earlySeralWithin.*s1")
+  ref <- runConstraints(list(spatialConstraints = spatialFixture(L$rasterToMatch)))
+  expect_warning(
+    sim <- runConstraints(list(harvestConstraints = hc),
+                          list(useHarvestConstraints = TRUE, skipUnsupportedConstraints = TRUE)),
+    "earlySeralWithin")
+  expect_gt(nrow(sim$harvestSummary), 0)
+  expect_false(any(sim$harvestSummary$pixelIndex %in% 1:4))
+  expect_identical(sim$harvestSummary, ref$harvestSummary)
+})

@@ -157,8 +157,14 @@ rotation is the longest of its rules' rotations:
 | `minAge` | `minAge` |
 | `maxShareBelowAge` | `belowAge / maxShare` |
 
-The rest works as for `spatialConstraints`. A rule of any other type stops the run, naming its
-type and `ruleID`; with `skipUnsupportedConstraints = TRUE` it is ignored with a warning.
+The rest works as for `spatialConstraints`. A zone's rotation replaces the default rotation
+there, even if it is shorter (as with `spatialConstraints`). Without `hanzlik = TRUE` rotations
+are not used, so only `noHarvest` rules have an effect. `minAge` sets the zone's rotation, not a
+per-pixel minimum cutting age; that is `minAgesToHarvest`, everywhere. `minAge` and `belowAge`
+must be positive and finite, and `maxShare` in (0, 1].
+
+A rule of any other type stops the run, naming its type and `ruleID`; with
+`skipUnsupportedConstraints = TRUE` it is ignored with a warning.
 
 # Stand inventory {#stand-inventory}
 
