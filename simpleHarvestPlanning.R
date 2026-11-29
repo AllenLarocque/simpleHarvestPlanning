@@ -71,7 +71,22 @@ defineModule(sim, list(
                                  "as it was and creates no `disturbanceTable`.")),
     defineParameter("harvestPrescription", "character", NA_character_, NA, NA,
                     desc = paste("Value of the `prescription` column of the planned rows. Only used when",
-                                 "`writeDisturbanceTable` is TRUE."))
+                                 "`writeDisturbanceTable` is TRUE.")),
+    defineParameter("useStandInventory", "logical", FALSE, NA, NA,
+                    desc = paste("If TRUE, each pixel's stand age and leading species are read from",
+                                 "`standInventory` (columns `age`, `leadingSpecies`, `standID`) instead of",
+                                 "being computed from `cohortData`. Its `year` must be the current year.",
+                                 "Pixels with NA `age`, or absent from it, are not harvested. `cohortData`",
+                                 "is still used for the Hanzlik target and for the cohorts cut.")),
+    defineParameter("useHarvestConstraints", "logical", FALSE, NA, NA,
+                    desc = paste("If TRUE, rotation ages and no-harvest areas come from `harvestConstraints`",
+                                 "(zones and rules) instead of `spatialConstraints`; supply only one of them.",
+                                 "Each zone's rotation is the largest of its rules': `noHarvest` = no harvest,",
+                                 "`minAge` = minAge, `maxShareBelowAge` = belowAge / maxShare.")),
+    defineParameter("skipUnsupportedConstraints", "logical", FALSE, NA, NA,
+                    desc = paste("With `useHarvestConstraints = TRUE`: a rule of a type other than",
+                                 "`noHarvest`, `minAge` or `maxShareBelowAge` stops the run. If TRUE, such",
+                                 "rules are ignored with a warning instead."))
   ),
   
   # inputObjects
@@ -103,6 +118,15 @@ defineModule(sim, list(
                               "Where layers overlap the longest rotation wins; elsewhere `rotationAge` applies.",
                               "NA pixels are never harvested; with `hanzlik = TRUE`, each rotation age gets",
                               "its own AAC, target and pixel selection. If not supplied, there are no constraints.")),
+    expectsInput(objectName = "standInventory", objectClass = "data.table",
+                 desc = paste("Optional; read only when `useStandInventory` is TRUE. One row per forested",
+                              "pixel for one year: pixelIndex, standID, year, age, leadingSpecies (and",
+                              "stratum, curveID, volume, not used here).")),
+    expectsInput(objectName = "harvestConstraints", objectClass = "list",
+                 desc = paste("Optional; read only when `useHarvestConstraints` is TRUE. `list(zones, rules)`:",
+                              "`zones` a SpatRaster with one named layer per zone (1 inside, NA outside),",
+                              "`rules` a data.table (ruleID, zoneLayer, type, minAge, maxShare, belowAge, ...).",
+                              "Converted to rotation ages by `rotationLayersFromConstraints()`.")),
     expectsInput(objectName ="timeSinceHarvest", objectClass = "SpatRaster",
                  desc = "map of time since last harvest; new harvests start at 0")
   ),
@@ -212,7 +236,31 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
       # param. Pixels with an NA rotation are never harvested. With Hanzlik, each rotation age
       # is its own harvest: its own AAC, target and pixel selection.
       R <- if (is.na(P(sim)$rotationAge)) P(sim)$minAgesToHarvest else P(sim)$rotationAge
-      rotationMap <- timberSupply::rotationAgeMap(sim$spatialConstraints, sim$pixelGroupMap, R)
+      spatialConstraints <- sim$spatialConstraints
+      if (isTRUE(P(sim)$useHarvestConstraints)) {
+        if (is.null(sim$harvestConstraints))
+          stop("useHarvestConstraints is TRUE but harvestConstraints is not supplied")
+        if (!is.null(sim$spatialConstraints))
+          stop("useHarvestConstraints is TRUE and spatialConstraints is also supplied; supply one of them")
+        spatialConstraints <- rotationLayersFromConstraints(
+          sim$harvestConstraints, sim$pixelGroupMap,
+          skipUnsupported = P(sim)$skipUnsupportedConstraints)
+      }
+      standInventory <- NULL
+      if (isTRUE(P(sim)$useStandInventory)) {
+        if (is.null(sim$standInventory))
+          stop("useStandInventory is TRUE but standInventory is not supplied")
+        invMissing <- setdiff(c("pixelIndex", "standID", "year", "age", "leadingSpecies"),
+                              names(sim$standInventory))
+        if (length(invMissing))
+          stop("standInventory is missing column(s): ", paste(invMissing, collapse = ", "))
+        invYear <- unique(sim$standInventory$year)
+        if (length(invYear) != 1L || is.na(invYear) || invYear != time(sim))
+          stop("standInventory is for year ", paste(invYear, collapse = ", "),
+               " but the simulation year is ", time(sim))
+        standInventory <- sim$standInventory
+      }
+      rotationMap <- timberSupply::rotationAgeMap(spatialConstraints, sim$pixelGroupMap, R)
       thlb <- terra::mask(sim$thlb, rotationMap)
       rotations <- if (isTRUE(P(sim)$hanzlik))
         sort(unique(terra::values(rotationMap)[terra::values(thlb) %in% 1])) else NA
@@ -244,7 +292,8 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
           minAgesToHarvest = P(sim)$minAgesToHarvest,
           target = sim$harvestTarget,
           year = as.integer(time(sim)),
-          verbose = P(sim)$verbose
+          verbose = P(sim)$verbose,
+          standInventory = standInventory
         )
       }
       harvestSpread <- combineHarvestSpread(harvestSpread, sim$pixelGroupMap)
@@ -402,7 +451,8 @@ harvestSpreadInputs <- function(pixelGroupMap,
                                 minAgesToHarvest,
                                 target,
                                 year, 
-                                verbose) {
+                                verbose,
+                                standInventory = NULL) {
   
   # Initialize outputs
   rstCurrentHarvest  <- terra::rast(pixelGroupMap)
@@ -413,20 +463,22 @@ harvestSpreadInputs <- function(pixelGroupMap,
   speciesHarvestMaps <- list()
   harvestStats <- data.table()
   
-  # Biomass-weighted age per pixelGroup
-  cohortData <- copy(cohortData)
-  cohortData[, maxB :=  max(B), .(pixelGroup)]
-  standAges <- cohortData[, BweightedAge := sum(B * age) / sum(B), by = .(pixelGroup)]
-  standAges <- standAges[B == maxB,]
-  
-  
-  #safety-catch in case maxB is tied between two species
-  standAges[, N := .N, .(pixelGroup)]
-  if (any(standAges$N > 1)) {
-    standAges[, foo := runif(nrow(standAges))]
-    standAges[, maxfoo := max(foo), .(pixelGroup)]
-    standAges <- standAges[foo == maxfoo]
-    standAges[, c("foo", "maxfoo", "maxB") := NULL]
+  # Biomass-weighted age per pixelGroup (not needed when a standInventory gives the stand ages)
+  if (is.null(standInventory)) {
+    cohortData <- copy(cohortData)
+    cohortData[, maxB :=  max(B), .(pixelGroup)]
+    standAges <- cohortData[, BweightedAge := sum(B * age) / sum(B), by = .(pixelGroup)]
+    standAges <- standAges[B == maxB,]
+    
+    
+    #safety-catch in case maxB is tied between two species
+    standAges[, N := .N, .(pixelGroup)]
+    if (any(standAges$N > 1)) {
+      standAges[, foo := runif(nrow(standAges))]
+      standAges[, maxfoo := max(foo), .(pixelGroup)]
+      standAges <- standAges[foo == maxfoo]
+      standAges[, c("foo", "maxfoo", "maxB") := NULL]
+    }
   }
   
   # Prepare pixel information
@@ -440,7 +492,13 @@ harvestSpreadInputs <- function(pixelGroupMap,
   pixID <- pixID[thlb == 1]
   
   # Compute biomass-weighted age per pixelGroup
-  landStats <- standAges[pixID, on = "pixelGroup"]
+  if (is.null(standInventory)) {
+    landStats <- standAges[pixID, on = "pixelGroup"]
+  } else {
+    # stand age and leading species from the inventory: the columns used below, by pixel, in
+    # pixelIndex order; pixels with NA age, or not in the inventory, cannot be cut
+    landStats <- landStatsFromInventory(standInventory, pixID)
+  }
   
   # Age filtering 
   tooYoungPixels <- landStats[BweightedAge < minAgesToHarvest, pixelIndex]
@@ -679,6 +737,26 @@ harvestSpreadInputs <- function(pixelGroupMap,
     harvestStats       = harvestStats,
     harvestPerformance = harvestPerformance
   ))
+}
+
+# landStats (pixelGroup, speciesCode, BweightedAge, pixelIndex, thlb) from a standInventory:
+# standID as pixelGroup, leadingSpecies as speciesCode, age as BweightedAge, for the pixels of
+# pixID (thlb pixels, in pixelIndex order). Rows with NA age are dropped.
+landStatsFromInventory <- function(standInventory, pixID) {
+  needed <- c("pixelIndex", "standID", "age", "leadingSpecies")
+  missingCols <- setdiff(needed, names(standInventory))
+  if (length(missingCols))
+    stop("standInventory is missing column(s): ", paste(missingCols, collapse = ", "))
+  inv <- data.table(pixelIndex = as.integer(standInventory$pixelIndex),
+                    invPixelGroup = as.integer(standInventory$standID),
+                    speciesCode = as.character(standInventory$leadingSpecies),
+                    BweightedAge = as.numeric(standInventory$age))
+  if (anyDuplicated(inv$pixelIndex)) stop("standInventory has duplicate pixelIndex values")
+  inv <- inv[!is.na(BweightedAge)]
+  landStats <- inv[pixID, on = "pixelIndex", nomatch = NULL]
+  landStats[, pixelGroup := invPixelGroup][, invPixelGroup := NULL]
+  setcolorder(landStats, c("pixelGroup", "speciesCode", "BweightedAge", "pixelIndex", "thlb"))
+  landStats[]
 }
 
 # One year's harvest from the separate harvests of each rotation age (disjoint pixels).

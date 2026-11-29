@@ -142,6 +142,40 @@ Where layers overlap, no harvest wins, then the longest rotation. Pixels in no c
 
 `harvestStats` and `harvestPerformance` then have one set of rows per rotation age.
 
+### Harvest constraints as zones and rules
+
+With `useHarvestConstraints = TRUE`, the constraints come instead from `harvestConstraints`, a
+list of `zones` (a `SpatRaster` with one named layer per zone, 1 inside and `NA` outside) and
+`rules` (a `data.table` with one row per rule: `ruleID`, `zoneLayer`, `type`, `minAge`,
+`maxShare`, `belowAge`, ...). Supply `harvestConstraints` or `spatialConstraints`, not both.
+`rotationLayersFromConstraints()` turns them into one `spatialConstraints` layer per zone, whose
+rotation is the longest of its rules' rotations:
+
+| Rule `type` | Rotation in the zone |
+|---|---|
+| `noHarvest` | None: no harvest (wins over the zone's other rules) |
+| `minAge` | `minAge` |
+| `maxShareBelowAge` | `belowAge / maxShare` |
+
+The rest works as for `spatialConstraints`. A zone's rotation replaces the default rotation
+there, even if it is shorter (as with `spatialConstraints`). Without `hanzlik = TRUE` rotations
+are not used, so only `noHarvest` rules have an effect. `minAge` sets the zone's rotation, not a
+per-pixel minimum cutting age; that is `minAgesToHarvest`, everywhere. `minAge` and `belowAge`
+must be positive and finite, and `maxShare` in (0, 1].
+
+A rule of any other type stops the run, naming its type and `ruleID`; with
+`skipUnsupportedConstraints = TRUE` it is ignored with a warning.
+
+# Stand inventory {#stand-inventory}
+
+By default each pixel's stand age is the biomass-weighted age of its pixel group in `cohortData`,
+and its species is that of the largest cohort. With `useStandInventory = TRUE` they are read from
+`standInventory` instead: one row per forested pixel, with `pixelIndex`, `standID`, `year`, `age`
+and `leadingSpecies` (other columns are allowed). Its `year` must be the current simulation year,
+so a module must update it every year. Pixels with an `NA` age, or absent from it, are not cut.
+`cohortData` is still used for the Hanzlik target and for the cohorts that are cut, so
+`leadingSpecies` must use the same species codes.
+
 # Harvest type {#harvest-type}
 
 `harvestType` sets what is cut in a harvested pixel. In both cases only cohorts aged
@@ -214,6 +248,8 @@ them, as below. In a full project they usually come from other modules.
 | `cohortData`, `pixelGroupMap` | One young stand-in cohort on every pixel, so nothing is cut | *Biomass_core* |
 | `thlb` | From the Managed Forests of Canada map (2017): long- and short-term tenure and private forest (classes 11, 12, 50), below 2000 m | *thlbBC* in BC |
 | `spatialConstraints` | None: `rotationAge` applies everywhere | *harvestConstraintsBC* in BC |
+| `harvestConstraints` | None; read only with `useHarvestConstraints = TRUE` | A harvest-constraints module |
+| `standInventory` | None; read only with `useStandInventory = TRUE` | A stand-inventory module |
 | `planningArea` | The whole study area (the non-`NA` pixels of `rasterToMatch`). With several areas in `harvestTarget`, it is split into that many parts of equal size, in raster cell order, so they are horizontal bands | The project |
 | `harvestTarget` | `list("1" = 0.01)` | The project |
 | `timeSinceHarvest` | All `NA` | |
