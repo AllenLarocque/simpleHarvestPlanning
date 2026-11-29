@@ -58,11 +58,27 @@ defineModule(sim, list(
                     desc = paste("What is cut in a harvested pixel. 'partial': only the cohorts of the species",
                                  "the pixel was selected under (its dominant species). 'clearcut': the cohorts",
                                  "of every species. Either way, only cohorts aged `minAgesToHarvest` or more.",
-                                 "Expressed through `speciesHarvestMaps`."))
+                                 "Expressed through `speciesHarvestMaps`.")),
+    defineParameter("harvestPriority", "numeric", 5, NA, NA,
+                    desc = paste("Event priority of the `harvest` event (lower runs earlier within a year).",
+                                 "The default, 5, is the SpaDES.core default (`.normal()`), so it is unchanged.",
+                                 "Set it lower than the priority of a module that applies the planned harvest",
+                                 "if that module must run after this one.")),
+    defineParameter("writeDisturbanceTable", "logical", FALSE, NA, NA,
+                    desc = paste("If TRUE, each year's cut cohorts are also appended, one row per cohort, to",
+                                 "`disturbanceTable` as planned rows (stage 'planned', the planned columns of",
+                                 "`disturbanceTable::disturbanceTableColumns()`). FALSE leaves the module",
+                                 "as it was and creates no `disturbanceTable`.")),
+    defineParameter("harvestPrescription", "character", NA_character_, NA, NA,
+                    desc = paste("Value of the `prescription` column of the planned rows. Only used when",
+                                 "`writeDisturbanceTable` is TRUE."))
   ),
   
   # inputObjects
   inputObjects = rbind(
+    expectsInput(objectName = "disturbanceTable", objectClass = "data.table",
+                 desc = paste("Optional. Table of disturbance rows shared between modules. Planned rows are",
+                              "appended to it when `writeDisturbanceTable` is TRUE; created if absent.")),
     expectsInput(objectName = "planningArea", objectClass = "SpatRaster",
                  desc = "Raster of planning area ids"),
     expectsInput(objectName = "harvestTarget", objectClass = "list",
@@ -93,6 +109,9 @@ defineModule(sim, list(
   
   # objectClass
   outputObjects = rbind(
+    createsOutput(objectName = "disturbanceTable", objectClass = "data.table",
+                  desc = paste("Only when `writeDisturbanceTable` is TRUE: planned rows (one per cut cohort)",
+                               "appended to the shared disturbance table.")),
     createsOutput(objectName = "rstCurrentHarvest", objectClass = "SpatRaster",
                   desc = paste("Binary raster representing with 1 representing harvested pixels and 0 non-harvested forest.",
                                "NA values represent non-forest")),
@@ -131,7 +150,8 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
       sim <- Init(sim)
       
       # schedule future event(s)
-      sim <- scheduleEvent(sim, P(sim)$startTime, "simpleHarvestPlanning", "harvest")
+      sim <- scheduleEvent(sim, P(sim)$startTime, "simpleHarvestPlanning", "harvest",
+                           eventPriority = P(sim)$harvestPriority)
       sim <- scheduleEvent(sim, P(sim)$.plotInitialTime, "simpleHarvestPlanning", "plot",
                            eventPriority = .last())  # after that year's harvest
       if (anyPlotting(P(sim)$.plots)) {
@@ -284,20 +304,37 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
       # Merge cohort data and append to harvestSummary; only the cohorts that are cut
       cdCut <- timberSupply::cutCohorts(sim$cohortData, sim$pixelGroupMap, sim$speciesHarvestMaps,
                           P(sim)$minAgesToHarvest)
-      sim$harvestSummary <- rbind(
-        sim$harvestSummary,
-        merge(
-          harvestIndex,
-          cdCut,
-          by = c("pixelGroup", "pixelIndex")
-        ),
-        fill = TRUE
+      cutThisYear <- merge(
+        harvestIndex,
+        cdCut,
+        by = c("pixelGroup", "pixelIndex")
       )
+      sim$harvestSummary <- rbind(sim$harvestSummary, cutThisYear, fill = TRUE)
       # Add planningArea for each harvested pixel
       planningArea_vals <- terra::values(sim$planningArea)
       sim$harvestSummary[, planningArea := planningArea_vals[pixelIndex]]
+      if (isTRUE(P(sim)$writeDisturbanceTable)) {
+        if (length(P(sim)$harvestPrescription) != 1L)
+          stop("harvestPrescription must be a single string (or NA_character_)")
+        planned <- data.table(
+          year = rep(as.integer(time(sim)), nrow(cutThisYear)),
+          pixelIndex = as.integer(cutThisYear$pixelIndex),
+          speciesCode = as.character(cutThisYear$speciesCode),
+          ageMin = as.integer(cutThisYear$age),
+          ageMax = as.integer(cutThisYear$age),
+          severity = 1,
+          severityBasis = "biomass",
+          type = P(sim)$harvestType,
+          source = "simpleHarvestPlanning",
+          stage = "planned",
+          prescription = as.character(P(sim)$harvestPrescription)
+        )
+        sim$disturbanceTable <- if (is.null(sim$disturbanceTable)) planned else
+          rbind(sim$disturbanceTable, planned, fill = TRUE)
+      }
       # Schedule next harvest event
-      sim <- scheduleEvent(sim, time(sim) + 1, "simpleHarvestPlanning", "harvest")
+      sim <- scheduleEvent(sim, time(sim) + 1, "simpleHarvestPlanning", "harvest",
+                           eventPriority = P(sim)$harvestPriority)
       
     },
     
