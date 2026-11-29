@@ -9,7 +9,7 @@ defineModule(sim, list(
     person("Parvin", "Kalantari", email = "parvin.kalantari@nrcan-rncan.gc.ca", role = c("aut","ctb"))
   ),
   childModules = character(0),
-  version = list(SpaDES.core = "0.2.5.9008", simpleHarvestPlanning = "0.1.0.9008"),
+  version = list(SpaDES.core = "0.2.5.9008", simpleHarvestPlanning = "0.1.0.9009"),
   timeframe = as.POSIXlt(c(NA, NA)),
   timeunit = "year",
   citation = list("citation.bib"),
@@ -82,10 +82,13 @@ defineModule(sim, list(
                     desc = paste("If TRUE, rotation ages and no-harvest areas come from `harvestConstraints`",
                                  "(zones and rules) instead of `spatialConstraints`; supply only one of them.",
                                  "Each zone's rotation is the largest of its rules': `noHarvest` = no harvest,",
-                                 "`minAge` = minAge, `maxShareBelowAge` = belowAge / maxShare.")),
+                                 "`rotation` = rotationAge, `maxShareBelowAge` = belowAge / maxShare.",
+                                 "A `minAge` rule sets no rotation: a pixel in the zone is harvested only if its",
+                                 "stand age is at least the largest minAge of the zones covering it (as well as",
+                                 "`minAgesToHarvest`), with or without Hanzlik.")),
     defineParameter("skipUnsupportedConstraints", "logical", FALSE, NA, NA,
                     desc = paste("With `useHarvestConstraints = TRUE`: a rule of a type other than",
-                                 "`noHarvest`, `minAge` or `maxShareBelowAge` stops the run. If TRUE, such",
+                                 "`noHarvest`, `minAge`, `rotation` or `maxShareBelowAge` stops the run. If TRUE, such",
                                  "rules are ignored with a warning instead."))
   ),
   
@@ -125,8 +128,9 @@ defineModule(sim, list(
     expectsInput(objectName = "harvestConstraints", objectClass = "list",
                  desc = paste("Optional; read only when `useHarvestConstraints` is TRUE. `list(zones, rules)`:",
                               "`zones` a SpatRaster with one named layer per zone (1 inside, NA outside),",
-                              "`rules` a data.table (ruleID, zoneLayer, type, minAge, maxShare, belowAge, ...).",
-                              "Converted to rotation ages by `rotationLayersFromConstraints()`.")),
+                              "`rules` a data.table (ruleID, zoneLayer, type, minAge, maxShare, belowAge,",
+                              "rotationAge, ...). Converted to rotation ages and a per-pixel minimum age by",
+                              "`constraintsToPlanningInputs()`.")),
     expectsInput(objectName ="timeSinceHarvest", objectClass = "SpatRaster",
                  desc = "map of time since last harvest; new harvests start at 0")
   ),
@@ -237,14 +241,17 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
       # is its own harvest: its own AAC, target and pixel selection.
       R <- if (is.na(P(sim)$rotationAge)) P(sim)$minAgesToHarvest else P(sim)$rotationAge
       spatialConstraints <- sim$spatialConstraints
+      minAgeFloor <- NULL  # per-pixel minimum harvest age from minAge rules
       if (isTRUE(P(sim)$useHarvestConstraints)) {
         if (is.null(sim$harvestConstraints))
           stop("useHarvestConstraints is TRUE but harvestConstraints is not supplied")
         if (!is.null(sim$spatialConstraints))
           stop("useHarvestConstraints is TRUE and spatialConstraints is also supplied; supply one of them")
-        spatialConstraints <- rotationLayersFromConstraints(
+        planningInputs <- constraintsToPlanningInputs(
           sim$harvestConstraints, sim$pixelGroupMap,
           skipUnsupported = P(sim)$skipUnsupportedConstraints)
+        spatialConstraints <- planningInputs$rotationLayers
+        minAgeFloor <- planningInputs$minAgeFloor
       }
       standInventory <- NULL
       if (isTRUE(P(sim)$useStandInventory)) {
@@ -254,10 +261,13 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
                               names(sim$standInventory))
         if (length(invMissing))
           stop("standInventory is missing column(s): ", paste(invMissing, collapse = ", "))
-        invYear <- unique(sim$standInventory$year)
-        if (length(invYear) != 1L || is.na(invYear) || invYear != time(sim))
-          stop("standInventory is for year ", paste(invYear, collapse = ", "),
-               " but the simulation year is ", time(sim))
+        ## an empty inventory (no forested pixel) harvests nothing; otherwise it must be this year's
+        if (NROW(sim$standInventory) > 0L) {
+          invYear <- unique(sim$standInventory$year)
+          if (length(invYear) != 1L || is.na(invYear) || invYear != time(sim))
+            stop("standInventory is for year ", paste(invYear, collapse = ", "),
+                 " but the simulation year is ", time(sim))
+        }
         standInventory <- sim$standInventory
       }
       rotationMap <- timberSupply::rotationAgeMap(spatialConstraints, sim$pixelGroupMap, R)
@@ -293,7 +303,8 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
           target = sim$harvestTarget,
           year = as.integer(time(sim)),
           verbose = P(sim)$verbose,
-          standInventory = standInventory
+          standInventory = standInventory,
+          minAgeFloor = minAgeFloor
         )
       }
       harvestSpread <- combineHarvestSpread(harvestSpread, sim$pixelGroupMap)
@@ -452,7 +463,8 @@ harvestSpreadInputs <- function(pixelGroupMap,
                                 target,
                                 year, 
                                 verbose,
-                                standInventory = NULL) {
+                                standInventory = NULL,
+                                minAgeFloor = NULL) {
   
   # Initialize outputs
   rstCurrentHarvest  <- terra::rast(pixelGroupMap)
@@ -501,11 +513,20 @@ harvestSpreadInputs <- function(pixelGroupMap,
   }
   
   # Age filtering 
-  tooYoungPixels <- landStats[BweightedAge < minAgesToHarvest, pixelIndex]
+  if (is.null(minAgeFloor)) {
+    tooYoungPixels <- landStats[BweightedAge < minAgesToHarvest, pixelIndex]
+  } else {
+    # also younger than the pixel's own minimum age (minAge constraints), where it has one
+    floorAge <- minAgeFloor[landStats$pixelIndex]
+    tooYoung <- landStats$BweightedAge < minAgesToHarvest |
+      (!is.na(floorAge) & landStats$BweightedAge < floorAge)
+    tooYoungPixels <- landStats[tooYoung %in% TRUE, pixelIndex]
+  }
   tooyoungPixelGroups <- as.vector(pixelGroupMap)[tooYoungPixels]
   
   # Keep only eligible pixels
   landStats <- landStats[BweightedAge >= minAgesToHarvest]
+  if (!is.null(minAgeFloor)) landStats <- landStats[!pixelIndex %in% tooYoungPixels]
   landStats[, planningArea := terra::values(planningArea)[pixelIndex]]
   landStats <- landStats[!is.na(pixelIndex)]
   
