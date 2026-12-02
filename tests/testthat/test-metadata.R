@@ -8,7 +8,8 @@ test_that("parameters are the expected names", {
       ".useCache", "harvestType", "hanzlik", "maxPatchSizetoHarvest", "minAgesToHarvest",
       "rotationAge", "spreadProb", "startTime", "summaryInterval", "verbose",
       "harvestPriority", "writeDisturbanceTable", "harvestPrescription",
-      "useStandInventory", "useHarvestConstraints", "skipUnsupportedConstraints")
+      "useStandInventory", "useHarvestConstraints", "skipUnsupportedConstraints",
+      "harvestAreaTarget")
   )
 })
 

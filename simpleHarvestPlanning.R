@@ -86,6 +86,18 @@ defineModule(sim, list(
                                  "A `minAge` rule sets no rotation: a pixel in the zone is harvested only if its",
                                  "stand age is at least the largest minAge of the zones covering it (as well as",
                                  "`minAgesToHarvest`), with or without Hanzlik.")),
+    defineParameter("harvestAreaTarget", "numeric", NA_real_, 0, NA,
+                    desc = paste("Harvested area per year, in ha. NA (default): the cut is the target share",
+                                 "of each stratum's available pixels, as above. A number: each year's cut is",
+                                 "this area, in true cell areas (`terra::cellSize()`, so a grid that is not",
+                                 "equal-area is counted correctly). It is shared among the strata (rotation",
+                                 "age, planningArea and species) in proportion to the area each would cut at",
+                                 "its own target (Hanzlik or `harvestTarget`), so the module's targets set",
+                                 "where it is cut and this parameter how much; no stratum cuts more than its",
+                                 "available area. Each stratum is cut by area: patches are seeded until its",
+                                 "cut reaches its share, then trimmed to the pixels whose area is closest to",
+                                 "it (within half a cell). If the target exceeds the available area,",
+                                 "everything available is cut, with a message.")),
     defineParameter("skipUnsupportedConstraints", "logical", FALSE, NA, NA,
                     desc = paste("With `useHarvestConstraints = TRUE`: a rule of a type other than",
                                  "`noHarvest`, `minAge`, `rotation` or `maxShareBelowAge` stops the run. If TRUE, such",
@@ -274,6 +286,17 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
       thlb <- terra::mask(sim$thlb, rotationMap)
       rotations <- if (isTRUE(P(sim)$hanzlik))
         sort(unique(terra::values(rotationMap)[terra::values(thlb) %in% 1])) else NA
+      ## with harvestAreaTarget, the strata of every rotation are collected first and the area
+      ## shared among them (areaTargetQuotas()) before any pixel is cut
+      useAreaTarget <- !is.na(P(sim)$harvestAreaTarget)
+      if (useAreaTarget) {
+        if (length(P(sim)$harvestAreaTarget) != 1L || !(P(sim)$harvestAreaTarget > 0))
+          stop("harvestAreaTarget must be NA or one positive number (ha per year)")
+        if (is.null(mod$cellArea_ha))  # true cell areas, ha; the grid does not change
+          mod$cellArea_ha <- terra::values(terra::cellSize(sim$pixelGroupMap, unit = "ha", transform = TRUE),
+                                           mat = FALSE)
+        areaPasses <- list()
+      }
       harvestSpread <- list()
       for (rot in rotations) {
         thlbRot <- thlb
@@ -292,6 +315,10 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
                                     cbind(year = as.integer(time(sim)), attr(sim$harvestTarget, "stats")))
         }
 
+        if (useAreaTarget) {
+          areaPasses[[length(areaPasses) + 1]] <- list(thlb = thlbRot, target = sim$harvestTarget)
+          next
+        }
         harvestSpread[[length(harvestSpread) + 1]] <- harvestSpreadInputs(
           pixelGroupMap = sim$pixelGroupMap,
           cohortData = sim$cohortData,
@@ -306,6 +333,20 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
           standInventory = standInventory,
           minAgeFloor = minAgeFloor
         )
+      }
+      if (useAreaTarget) {
+        spreadArgs <- function(pass) list(
+          pixelGroupMap = sim$pixelGroupMap, cohortData = sim$cohortData, thlb = pass$thlb,
+          planningArea = sim$planningArea, spreadProb = P(sim)$spreadProb,
+          maxCutSize = P(sim)$maxPatchSizetoHarvest, minAgesToHarvest = P(sim)$minAgesToHarvest,
+          target = pass$target, year = as.integer(time(sim)), verbose = P(sim)$verbose,
+          standInventory = standInventory, minAgeFloor = minAgeFloor, cellArea = mod$cellArea_ha)
+        strata <- rbindlist(lapply(seq_along(areaPasses), function(i)
+          do.call(harvestSpreadInputs, c(spreadArgs(areaPasses[[i]]), strataOnly = TRUE))[, pass := i]))
+        quotas <- areaTargetQuotas(strata, P(sim)$harvestAreaTarget, year = time(sim))
+        for (i in seq_along(areaPasses))
+          harvestSpread[[i]] <- do.call(harvestSpreadInputs,
+                                        c(spreadArgs(areaPasses[[i]]), list(pixelQuota = quotas[pass == i])))
       }
       harvestSpread <- combineHarvestSpread(harvestSpread, sim$pixelGroupMap)
       
@@ -464,7 +505,17 @@ harvestSpreadInputs <- function(pixelGroupMap,
                                 year, 
                                 verbose,
                                 standInventory = NULL,
-                                minAgeFloor = NULL) {
+                                minAgeFloor = NULL,
+                                cellArea = NULL,
+                                strataOnly = FALSE,
+                                pixelQuota = NULL) {
+  # harvestAreaTarget only (all three NULL/FALSE otherwise): cellArea, the true area (ha) of every
+  # cell; strataOnly = TRUE returns the strata table (planningArea, speciesCode, ht, nAvailable,
+  # availArea) instead of cutting; pixelQuota, a data.table(planningArea, speciesCode, quota_ha,
+  # nPix), sets each stratum's cut: nPix (in place of ceiling(target x available)) sets the patches
+  # seeded first, then patches are added or trimmed until the cut's true area is closest to
+  # quota_ha (fillAreaQuota()).
+  strata <- data.table()
   
   # Initialize outputs
   rstCurrentHarvest  <- terra::rast(pixelGroupMap)
@@ -583,8 +634,16 @@ harvestSpreadInputs <- function(pixelGroupMap,
       nAvailable <- length(availablePixels)
       if (length(availablePixels) == 0) next
       
+      if (strataOnly) {
+        strata <- rbind(strata, data.table(planningArea = b, speciesCode = sp, ht = ht,
+                                           nAvailable = nAvailable,
+                                           availArea = sum(cellArea[availablePixels])))
+        next
+      }
+
       # Target pixels
-      nPix <- ceiling(ht * nAvailable)
+      nPix <- if (is.null(pixelQuota)) ceiling(ht * nAvailable) else
+        sum(pixelQuota[planningArea == b & speciesCode == sp]$nPix)
       if (nPix == 0) next
       
       minCuts <- ceiling(nPix / maxCutSize)         # minimum number of patches
@@ -618,6 +677,9 @@ harvestSpreadInputs <- function(pixelGroupMap,
         maxSize = maxCutSize
       )
       
+      if (!is.null(pixelQuota))
+        iteration <- fillAreaQuota(iteration, sum(pixelQuota[planningArea == b & speciesCode == sp]$quota_ha),
+                                   cellArea, harvestableAreasWithSp, availablePixels, maxCutSize)
       if (nrow(iteration) == 0) next
       
       totalCut <- nrow(iteration)
@@ -700,6 +762,12 @@ harvestSpreadInputs <- function(pixelGroupMap,
       )
     } # end species loop
   } # end block loop
+  if (strataOnly) {
+    if (!nrow(strata))
+      strata <- data.table(planningArea = integer(), speciesCode = character(), ht = numeric(),
+                           nAvailable = integer(), availArea = numeric())
+    return(strata)
+  }
 
   # nothing was cut (e.g. a target of 0, or nothing old enough): no diagnostics to compute
   if (NROW(harvestStats) == 0) {
