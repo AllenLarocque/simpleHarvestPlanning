@@ -4,6 +4,18 @@ This module is a very simple spatially explicit forest harvest planner made to r
 
 Note that this module will only flag cohorts for harvest and will not actually harvest indicated cohorts. Another module must be used to remove the cohorts flagged by this simple module.
 
+### Options to set when running with fireSense
+
+`rasterToMatch` is normally supplied by the user. If another module makes it in its `init`, as `fireSense_ELFs` does, turn on this SpaDES.core option before `simInit()` (its default is `FALSE`):
+
+```r
+options(spades.allowInitDuringSimInit = TRUE)
+```
+
+`SpaDES.project::optionsBatch()`, which FireSenseTesting uses, sets it. Without it, the default land base (`thlb`) is prepared before the grid exists and the run stops with `no method or default for coercing "NULL" to "SpatRaster"`.
+
+In a study area with no trees at all (an empty `cohortData`, as in fireSense zones 3.2.1, 3.2.4, 3.2.5 and 3.3.2), also set `options(LandR.assertions = FALSE)`, as fireSense runs do. The module then runs and cuts nothing; with the assertions on, LandR stops it at the first harvest.
+
 ### List of parameters
 
 Plotting and saving parameters:
