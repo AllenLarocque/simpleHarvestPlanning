@@ -9,7 +9,7 @@ defineModule(sim, list(
     person("Parvin", "Kalantari", email = "parvin.kalantari@nrcan-rncan.gc.ca", role = c("aut","ctb"))
   ),
   childModules = character(0),
-  version = list(SpaDES.core = "0.2.5.9008", simpleHarvestPlanning = "0.1.0.9009"),
+  version = list(SpaDES.core = "0.2.5.9008", simpleHarvestPlanning = "0.1.0.9010"),
   timeframe = as.POSIXlt(c(NA, NA)),
   timeunit = "year",
   citation = list("citation.bib"),
@@ -248,6 +248,9 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
     },
     
     harvest = {
+      # inputs on the study grid that could not be made before the grid existed (see gridInputs())
+      sim <- lateGridInputs(sim)
+
       # rotation age of each pixel: spatialConstraints where they apply, else the rotationAge
       # param. Pixels with an NA rotation are never harvested. With Hanzlik, each rotation age
       # is its own harvest: its own AAC, target and pixel selection.
@@ -448,16 +451,8 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
 }
 
 Init <- function(sim) {
-  # Initialize current harvest raster
-  if (is.null(sim$rstCurrentHarvest)) {
-    sim$rstCurrentHarvest <- sim$rasterToMatch
-    sim$rstCurrentHarvest[] <- 0   # 0 = not harvested yet
-  }
-  # Initialize cumulative harvest raster
-  if (is.null(sim$cumulativeHarvestMap)) {
-    sim$cumulativeHarvestMap <- sim$rasterToMatch
-    sim$cumulativeHarvestMap[] <- 0
-  }
+  # the empty harvest maps; without a grid yet, the first harvest makes them (lateGridInputs())
+  if (!is.null(sim$rasterToMatch)) sim <- emptyHarvestMaps(sim)
   # Initialize harvest summary table
   if (is.null(sim$harvestSummary)) {
     sim$harvestSummary <- data.table(
@@ -953,15 +948,48 @@ defaultPlanningArea <- function(rasterToMatch, nAreas) {
   planningArea
 }
 
+# rstCurrentHarvest and cumulativeHarvestMap with nothing harvested, where absent
+emptyHarvestMaps <- function(sim) {
+  for (map in c("rstCurrentHarvest", "cumulativeHarvestMap")) {
+    if (is.null(sim[[map]])) {
+      empty <- sim$rasterToMatch
+      empty[] <- 0   # 0 = not harvested yet
+      sim[[map]] <- empty
+    }
+  }
+  sim
+}
+
+# At the first harvest, makes the inputs that no module or user has supplied by then: every module's init
+# has run, so what is still NULL is missing. Does nothing when .inputObjects could make them, as it can
+# whenever rasterToMatch is supplied by the user.
+lateGridInputs <- function(sim) {
+  if (isTRUE(mod$gridInputsChecked)) return(sim)
+  if (is.null(sim$rasterToMatch))
+    stop("simpleHarvestPlanning: no module has made `rasterToMatch` by the first harvest (", time(sim), ")",
+         call. = FALSE)
+  gridObjects <- c("thlb", "harvestTarget", "planningArea", "timeSinceHarvest")
+  if (any(vapply(gridObjects, function(object) is.null(sim[[object]]), logical(1))))
+    sim <- gridInputs(sim, function(object) is.null(sim[[object]]))
+  sim <- emptyHarvestMaps(sim)
+  mod$gridInputsChecked <- TRUE
+  sim
+}
+
 .inputObjects <- function(sim) {
   
-  cacheTags <- c(currentModule(sim), "otherFunctions:.inputObjects")
-  dPath <- asPath(inputPath(sim), 1)
-  message(currentModule(sim), ": using dataPath '", dPath, "'.")
+  message(currentModule(sim), ": using dataPath '", asPath(inputPath(sim), 1), "'.")
   
   # rasterToMatch mandatory (stop if missing)
   if (!suppliedElsewhere("rasterToMatch", sim)) {
     stop("rasterToMatch must be supplied")
+  }
+  # Another module's init makes the grid (e.g. fireSense_ELFs), so it does not exist yet, nor can anything
+  # on it: the first harvest, after every module's init, makes what is still missing then.
+  if (is.null(sim$rasterToMatch)) {
+    message(currentModule(sim), ": rasterToMatch is not made yet; inputs still missing at the first harvest ",
+            "are made then.")
+    return(sim)
   }
   
   if (!suppliedElsewhere("cohortData", sim)) {
@@ -982,8 +1010,18 @@ defaultPlanningArea <- function(rasterToMatch, nAreas) {
     message("pixelGroupMap initialized from rasterToMatch.")
   }
   
+  gridInputs(sim, function(object) !suppliedElsewhere(object, sim))
+}
+
+# Defaults for the inputs on the study grid (thlb, harvestTarget, planningArea, timeSinceHarvest), for those
+# `isMissing(<object name>)` is TRUE of. Needs sim$rasterToMatch. Called from .inputObjects when the grid is
+# there, else from the first harvest (lateGridInputs()).
+gridInputs <- function(sim, isMissing) {
+  cacheTags <- c(currentModule(sim), "otherFunctions:.inputObjects")
+  dPath <- asPath(inputPath(sim), 1)
+
   # thlb build from other layers if missing
-  if (!suppliedElsewhere("thlb", sim)) {
+  if (isMissing("thlb")) {
     dem <- prepInputs(
       url = "https://drive.google.com/file/d/14puAtns8oTZDtvWzpQ6_FgK4MbozGZFK/view?usp",
       targetFile = "gtopo30Canada.tif",
@@ -1023,11 +1061,11 @@ defaultPlanningArea <- function(rasterToMatch, nAreas) {
     sim$thlb <- thlb
   }
   
-  if (!suppliedElsewhere("harvestTarget", sim)) {
+  if (isMissing("harvestTarget")) {
     sim$harvestTarget <- list("1" = 0.01)
   }
   
-  if (!suppliedElsewhere("planningArea", sim)) {
+  if (isMissing("planningArea")) {
     sim$planningArea <- defaultPlanningArea(sim$rasterToMatch, length(sim$harvestTarget))
   }
   
@@ -1037,10 +1075,10 @@ defaultPlanningArea <- function(rasterToMatch, nAreas) {
   }
   
   # Initialize timeSinceHarvest if missing
-  if (!suppliedElsewhere("timeSinceHarvest", sim)) {
+  if (isMissing("timeSinceHarvest")) {
     sim$timeSinceHarvest <- rast(sim$rasterToMatch)
     values(sim$timeSinceHarvest) <- NA   # NA = never harvested
   }
-  
+
   return(sim)
 }
