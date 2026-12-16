@@ -9,7 +9,7 @@ defineModule(sim, list(
     person("Parvin", "Kalantari", email = "parvin.kalantari@nrcan-rncan.gc.ca", role = c("aut","ctb"))
   ),
   childModules = character(0),
-  version = list(SpaDES.core = "0.2.5.9008", simpleHarvestPlanning = "0.1.0.9010"),
+  version = list(SpaDES.core = "0.2.5.9008", simpleHarvestPlanning = "0.1.0.9011"),
   timeframe = as.POSIXlt(c(NA, NA)),
   timeunit = "year",
   citation = list("citation.bib"),
@@ -250,6 +250,14 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
     harvest = {
       # inputs on the study grid that could not be made before the grid existed (see gridInputs())
       sim <- lateGridInputs(sim)
+
+      # no trees at all (a study area without tree species): nothing to plan or cut this year
+      if (NROW(sim$cohortData) == 0L) {
+        sim <- noHarvest(sim)
+        sim <- scheduleEvent(sim, time(sim) + 1, "simpleHarvestPlanning", "harvest",
+                             eventPriority = P(sim)$harvestPriority)
+        return(invisible(sim))
+      }
 
       # rotation age of each pixel: spatialConstraints where they apply, else the rotationAge
       # param. Pixels with an NA rotation are never harvested. With Hanzlik, each rotation age
@@ -957,6 +965,16 @@ emptyHarvestMaps <- function(sim) {
       sim[[map]] <- empty
     }
   }
+  sim
+}
+
+# A year without any tree: the harvest maps say nothing was cut
+noHarvest <- function(sim) {
+  message("simpleHarvestPlanning: no trees in this study area in ", time(sim), "; nothing to harvest")
+  sim$rstCurrentHarvest <- terra::rast(sim$pixelGroupMap)
+  sim$rstCurrentHarvest[] <- 0
+  sim$speciesHarvestMaps <- list()
+  sim$timeSinceHarvest <- sim$timeSinceHarvest + 1
   sim
 }
 
