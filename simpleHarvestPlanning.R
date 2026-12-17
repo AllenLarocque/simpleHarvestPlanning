@@ -58,7 +58,12 @@ defineModule(sim, list(
                     desc = paste("What is cut in a harvested pixel. 'partial': only the cohorts of the species",
                                  "the pixel was selected under (its dominant species). 'clearcut': the cohorts",
                                  "of every species. Either way, only cohorts aged `minAgesToHarvest` or more.",
-                                 "Expressed through `speciesHarvestMaps`."))
+                                 "Expressed through `speciesHarvestMaps`.")),
+    defineParameter("harvestPriority", "numeric", 5, NA, NA,
+                    desc = paste("Event priority of the `harvest` event; lower runs earlier within a year.",
+                                 "The default, 5, is the SpaDES.core default (`.normal()`).",
+                                 "Set it lower so that the flagged cohorts can be removed in the same year, before",
+                                 "growth and fire. Keep it above 1 (module inits) and below 10 (this module's plots)."))
   ),
   
   # inputObjects
@@ -131,7 +136,8 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
       sim <- Init(sim)
       
       # schedule future event(s)
-      sim <- scheduleEvent(sim, P(sim)$startTime, "simpleHarvestPlanning", "harvest")
+      sim <- scheduleEvent(sim, P(sim)$startTime, "simpleHarvestPlanning", "harvest",
+                           eventPriority = P(sim)$harvestPriority)
       sim <- scheduleEvent(sim, P(sim)$.plotInitialTime, "simpleHarvestPlanning", "plot",
                            eventPriority = .last())  # after that year's harvest
       if (anyPlotting(P(sim)$.plots)) {
@@ -297,7 +303,8 @@ doEvent.simpleHarvestPlanning = function(sim, eventTime, eventType) {
       planningArea_vals <- terra::values(sim$planningArea)
       sim$harvestSummary[, planningArea := planningArea_vals[pixelIndex]]
       # Schedule next harvest event
-      sim <- scheduleEvent(sim, time(sim) + 1, "simpleHarvestPlanning", "harvest")
+      sim <- scheduleEvent(sim, time(sim) + 1, "simpleHarvestPlanning", "harvest",
+                           eventPriority = P(sim)$harvestPriority)
       
     },
     

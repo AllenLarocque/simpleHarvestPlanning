@@ -5,7 +5,7 @@ test_that("parameters are the expected names", {
   expect_setequal(
     md$parameters$paramName,
     c(".plotInitialTime", ".plotInterval", ".plots", ".saveInitialTime", ".saveInterval",
-      ".useCache", "harvestType", "hanzlik", "maxPatchSizetoHarvest", "minAgesToHarvest",
+      ".useCache", "harvestPriority", "harvestType", "hanzlik", "maxPatchSizetoHarvest", "minAgesToHarvest",
       "rotationAge", "spreadProb", "startTime", "summaryInterval", "verbose")
   )
 })
@@ -17,6 +17,7 @@ test_that("harvest parameters have the documented defaults", {
   expect_false(p$hanzlik)
   expect_true(is.na(p$rotationAge))
   expect_identical(p$minAgesToHarvest, 50)
+  expect_identical(p$harvestPriority, 5)
 })
 
 test_that("outputs include what LandRCBM_partialDisturbance reads", {

@@ -46,7 +46,9 @@ What it decides:
 
 # How a harvest year works {#selection}
 
-The `harvest` event runs every year from `startTime`.
+The `harvest` event runs every year from `startTime`. `harvestPriority` sets when in the year it runs:
+lower values run earlier. The default, 5, is the SpaDES.core default. Keep it above 1 (module inits) and
+below 10 (this module's plots).
 
 1. If `hanzlik = TRUE`, the target for each planning area is recalculated from the current
    landscape (see [Harvest targets](#targets)). Otherwise the `harvestTarget` input is used as given.
@@ -157,8 +159,10 @@ it needs no setting of its own. Two things to know about that pairing:
 
 - It removes cohorts aged 50 to 500 by its own default, which matches `minAgesToHarvest` only at
   the default of 50.
-- It runs before the harvest event in a year, so cohorts flagged in year *t* are removed in year
-  *t + 1*.
+- By default it runs before the harvest event in a year, so cohorts flagged in year *t* are removed in
+  year *t + 1*. To remove them in the same year, set `harvestPriority` below 3, for example 2.5. Its
+  removal event has priority 3 in the first year and 4 afterwards, so with a value between 3 and 4 the
+  first year's cut is never removed.
 
 # Outputs {#outputs}
 
@@ -166,8 +170,8 @@ it needs no setting of its own. Two things to know about that pairing:
 - `speciesHarvestMaps`: the species to cut in each harvested pixel (see [Harvest type](#harvest-type)).
 - `harvestSummary`: one row per year, pixel and cohort that is cut, with `speciesCode`, `age`,
   `B` and `planningArea`. Only the cohorts that are cut are listed, not every cohort in a harvested
-  pixel, so `sum(B)` is the harvested biomass. Values are at the time of selection, one year before
-  removal.
+  pixel, so `sum(B)` is the harvested biomass. Values are at the time of selection: one year before
+  removal with the default `harvestPriority`, the same year if it is set low enough.
 - `cumulativeHarvestMap`: how many times each pixel has been harvested.
 - `timeSinceHarvest`: years since each pixel was last harvested (`NA` = never).
 - `harvestStats`, `harvestPerformance`: per year, planning area and species, how many pixels were
